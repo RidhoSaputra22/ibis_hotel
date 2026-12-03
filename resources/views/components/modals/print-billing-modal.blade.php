@@ -286,13 +286,6 @@ Thank you for dining with us.
 
         let zoomLevel = 1;
         let currentPayload = normalizePayload(initialPayload);
-        let permittedSerialPorts = [];
-
-        if (navigator.serial) {
-            navigator.serial.getPorts().then((ports) => {
-                permittedSerialPorts = ports;
-            }).catch(() => {});
-        }
 
         function formatAmount(value) {
             return new Intl.NumberFormat('id-ID', {
@@ -378,121 +371,6 @@ Thank you for dining with us.
                 `;
         }
 
-        function printerText(value) {
-            return String(value ?? '')
-                .normalize('NFD')
-                .replace(/[\u0300-\u036f]/g, '')
-                .replace(/[^\x20-\x7E]/g, '?');
-        }
-
-        function wrapText(value, columns) {
-            const words = printerText(value).trim().split(/\s+/).filter(Boolean);
-            const lines = [];
-            let line = '';
-
-            for (const word of words) {
-                if (word.length > columns) {
-                    if (line) lines.push(line);
-                    line = '';
-
-                    for (let index = 0; index < word.length; index += columns) {
-                        lines.push(word.slice(index, index + columns));
-                    }
-
-                    continue;
-                }
-
-                if (line && line.length + word.length + 1 > columns) {
-                    lines.push(line);
-                    line = word;
-                } else {
-                    line = line ? `${line} ${word}` : word;
-                }
-            }
-
-            if (line) lines.push(line);
-            return lines;
-        }
-
-        function escPosReceipt(data, columns) {
-            const encoder = new TextEncoder();
-            const chunks = [Uint8Array.of(0x1b, 0x40)];
-            const addCommand = (...bytes) => chunks.push(Uint8Array.from(bytes));
-            const addLine = (value = '') => chunks.push(encoder.encode(`${value}\n`));
-            const addWrapped = (value) => wrapText(value, columns).forEach(addLine);
-            const addRow = (label, value) => {
-                const left = printerText(label);
-                const right = printerText(value);
-                const line = `${left}${' '.repeat(Math.max(1, columns - left.length - right.length))}${right}`;
-                addWrapped(line);
-            };
-            const line = '-'.repeat(columns);
-
-            addCommand(0x1b, 0x61, 1, 0x1b, 0x45, 1);
-            addWrapped(data.outlet);
-            addLine('BILL');
-            addCommand(0x1b, 0x45, 0, 0x1b, 0x61, 0);
-            addLine(line);
-            addRow('Date', data.date);
-            addRow('Table', data.tableNo);
-            addRow('Check #', data.checkNo);
-            addRow('Cashier', data.cashier);
-            addRow('Payment', data.paymentType);
-            addRow('Pax', data.pax);
-            addLine(line);
-
-            for (const item of data.items) {
-                addWrapped(`${item.qty} x ${item.name}`);
-                addRow('', formatAmount(item.qty * item.price));
-            }
-
-            addLine(line);
-            addRow('Sub Total', formatAmount(data.subTotal));
-            addRow('Discount', formatAmount(data.discount));
-            addRow('Service', formatAmount(data.service));
-            addRow('Tax', formatAmount(data.tax));
-            addCommand(0x1b, 0x45, 1);
-            addRow('TOTAL', `Rp ${formatAmount(data.grandTotal)}`);
-            addCommand(0x1b, 0x45, 0);
-            addLine(line);
-            addWrapped(`${data.date} ${data.cashier}`);
-            addLine('Thank you for dining with us.');
-            addLine();
-            addLine();
-            addLine();
-
-            const size = chunks.reduce((total, chunk) => total + chunk.length, 0);
-            const output = new Uint8Array(size);
-            let offset = 0;
-
-            for (const chunk of chunks) {
-                output.set(chunk, offset);
-                offset += chunk.length;
-            }
-
-            return output;
-        }
-
-        async function printToThermal(port) {
-            try {
-                if (!port.readable || !port.writable) {
-                    await port.open({ baudRate: 9600 });
-                }
-
-                const writer = port.writable.getWriter();
-
-                try {
-                    await writer.write(escPosReceipt(currentPayload, Number(thermalWidth.value)));
-                } finally {
-                    writer.releaseLock();
-                }
-            } finally {
-                if (port.readable && port.writable) {
-                    await port.close();
-                }
-            }
-        }
-
         modal.querySelectorAll('[data-close-print-billing]').forEach((button) => {
             button.addEventListener('click', () => {
                 modal.close();
@@ -528,46 +406,48 @@ Thank you for dining with us.
             window.print();
         });
 
-        thermalPrintButton.addEventListener('click', () => {
-            if (!navigator.serial || !window.isSecureContext) {
-                thermalStatus.textContent = 'Cetak Bluetooth langsung perlu browser Web Serial dan HTTPS. Gunakan Browser Print sebagai alternatif.';
-                return;
-            }
-
+        thermalPrintButton.addEventListener('click', async () => {
             thermalPrintButton.disabled = true;
             thermalStatus.textContent = 'Menghubungkan ke printer thermal…';
 
-            const connectAndPrint = async (port) => {
-                try {
-                    await printToThermal(port);
-                    permittedSerialPorts = [port];
-                    thermalStatus.textContent = 'Invoice sudah dikirim ke printer.';
-                } catch (error) {
-                    permittedSerialPorts = [];
-                    thermalStatus.textContent = `Gagal mencetak: ${error.message || 'printer tidak dapat diakses.'}`;
-                } finally {
-                    thermalPrintButton.disabled = false;
+            try {
+                if (typeof window.sendEscPosThermalReceipt !== 'function') {
+                    throw new Error('Fungsi Bluetooth printer tidak tersedia. Muat ulang halaman.');
                 }
-            };
 
-            if (permittedSerialPorts.length === 1) {
-                void connectAndPrint(permittedSerialPorts[0]);
-                return;
-            }
+                const data = currentPayload;
+                const columns = Number(thermalWidth.value);
+                const row = (label, value) => `${label}: ${value}`;
+                const lines = [
+                    row('Date', data.date),
+                    row('Table', data.tableNo),
+                    row('Check #', data.checkNo),
+                    row('Cashier', data.cashier),
+                    row('Payment', data.paymentType),
+                    row('Pax', data.pax),
+                    '-'.repeat(columns),
+                    ...data.items.flatMap((item) => [
+                        `${item.qty} x ${item.name}`,
+                        `  ${formatAmount(item.qty * item.price)}`,
+                    ]),
+                    '-'.repeat(columns),
+                    row('Sub Total', formatAmount(data.subTotal)),
+                    row('Discount', formatAmount(data.discount)),
+                    row('Service', formatAmount(data.service)),
+                    row('Tax', formatAmount(data.tax)),
+                    row('TOTAL', `Rp ${formatAmount(data.grandTotal)}`),
+                    '-'.repeat(columns),
+                    `${data.date} ${data.cashier}`,
+                    'Thank you for dining with us.',
+                ];
 
-            // Call requestPort in the click handler so the browser's user-gesture permission check passes.
-            navigator.serial.requestPort({
-                filters: [{ bluetoothServiceClassId: '00001101-0000-1000-8000-00805f9b34fb' }],
-                allowedBluetoothServiceClassIds: ['00001101-0000-1000-8000-00805f9b34fb'],
-            }).then((port) => {
-                permittedSerialPorts = [port];
-                void connectAndPrint(port);
-            }).catch((error) => {
+                await window.sendEscPosThermalReceipt({ brand: data.outlet, title: 'BILL', lines }, columns);
+                thermalStatus.textContent = 'Invoice sudah dikirim ke printer.';
+            } catch (error) {
+                thermalStatus.textContent = `Gagal mencetak: ${error.message || 'periksa browser dan printer.'}`;
+            } finally {
                 thermalPrintButton.disabled = false;
-                thermalStatus.textContent = error.name === 'NotFoundError'
-                    ? 'Pemilihan printer dibatalkan.'
-                    : `Printer tidak bisa dipilih: ${error.message || 'periksa koneksi Bluetooth.'}`;
-            });
+            }
         });
 
         modal.addEventListener('click', (event) => {

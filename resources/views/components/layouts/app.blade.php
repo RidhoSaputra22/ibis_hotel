@@ -19,6 +19,7 @@
     {{ $slot }}
 
     @stack('scripts')
+    <x-ui.thermal-printer />
 
     <script>
         const openCashierLoginModal = (trigger) => {

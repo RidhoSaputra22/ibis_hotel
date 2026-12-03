@@ -13,6 +13,8 @@
     $rowsId = $id . 'Rows';
     $footerId = $id . 'Footer';
     $zoomInfoId = $id . 'ZoomInfo';
+    $thermalWidthId = $id . 'ThermalWidth';
+    $thermalStatusId = $id . 'ThermalStatus';
     $previewStorageKey = 'ibis-hotel:daily-cashier-summary-preview';
     $legacyPreviewStorageKey = $sessionKey . ':daily-cashier-summary-preview';
 
@@ -106,9 +108,23 @@
     <section id="{{ $rootId }}" class="min-h-screen overflow-hidden bg-[linear-gradient(135deg,#c9d9de_0%,#eef5f6_52%,#cbd9dd_100%)]">
 @endif
     <div class="flex h-10 items-center gap-1 border-b border-[#a8bcc2] bg-[#e6f0f2] px-3" data-print-hidden>
-        <button type="button" data-toolbar-button data-daily-cashier-print title="Print">
+        <button type="button" data-toolbar-button data-daily-cashier-print title="Print Bluetooth">
             <i data-lucide="printer" class="h-3.5 w-3.5"></i>
         </button>
+
+        <button type="button" data-toolbar-button data-daily-cashier-browser-print title="Browser Print">
+            <i data-lucide="printer-check" class="h-3.5 w-3.5"></i>
+        </button>
+
+        <label class="ml-1 flex items-center gap-1 text-[10px] text-[#617982]">
+            Roll
+            <select id="{{ $thermalWidthId }}" class="h-6 rounded-[2px] border border-[#aabec4] bg-white px-1.5 text-[10px]">
+                <option value="32">58 mm</option>
+                <option value="42" selected>80 mm</option>
+            </select>
+        </label>
+
+        <span id="{{ $thermalStatusId }}" class="ml-1 text-[10px] text-[#617982]" aria-live="polite"></span>
 
         <button type="button" data-toolbar-button data-daily-cashier-preview title="Reset Preview">
             <i data-lucide="scan-search" class="h-3.5 w-3.5"></i>
@@ -326,6 +342,7 @@
         const sum = (rows, key) => rows.reduce((total, row) => total + Number(row[key] ?? 0), 0);
 
         let zoomLevel = 1;
+        let currentPayload = normalizePayload(initialPayload);
 
         function loadPreviewFromStorage(storageKey) {
             try {
@@ -444,6 +461,7 @@
 
         function populate(payload = {}) {
             const data = normalizePayload(payload);
+            currentPayload = data;
 
             reportMeta.textContent = data.metaLine;
             reportDate.textContent = data.reportDate;
@@ -482,7 +500,60 @@
             button.addEventListener('click', () => modal?.close());
         });
 
-        root.querySelector('[data-daily-cashier-print]')?.addEventListener('click', () => {
+        root.querySelector('[data-daily-cashier-print]')?.addEventListener('click', async () => {
+            const button = root.querySelector('[data-daily-cashier-print]');
+            const width = document.getElementById(@js($thermalWidthId));
+            const status = document.getElementById(@js($thermalStatusId));
+            const columns = Number(width.value);
+            const money = (value) => `Rp ${numberFormatter.format(value)}`;
+            const lines = [
+                `Date: ${currentPayload.reportDate}`,
+                `Group By: ${currentPayload.groupBy}`,
+                `Selection: ${currentPayload.selection}`,
+                `Printed By: ${currentPayload.printedBy}`,
+                '-'.repeat(columns),
+                ...(currentPayload.rows.length
+                    ? currentPayload.rows.flatMap((row) => [
+                        `Group: ${row.group}`,
+                        `Cash: ${money(row.cash)}`,
+                        `Card: ${money(row.card)}`,
+                        `Other: ${money(row.other)}`,
+                        `Transaction: ${numberFormatter.format(row.transaction)}`,
+                        `Total: ${money(row.cash + row.card + row.other)}`,
+                        '',
+                    ])
+                    : ['Tidak ada data untuk filter yang dipilih.']),
+                '-'.repeat(columns),
+                `Total Group: ${numberFormatter.format(currentPayload.totals.groupCount)}`,
+                `Total Transaction: ${numberFormatter.format(currentPayload.totals.transaction)}`,
+                `Cash Sales: ${money(currentPayload.totals.cash)}`,
+                `Card Sales: ${money(currentPayload.totals.card)}`,
+                `Other Sales: ${money(currentPayload.totals.other)}`,
+                `Total Sales: ${money(currentPayload.totals.totalSales)}`,
+            ];
+
+            button.disabled = true;
+            status.textContent = 'Menghubungkan ke printer…';
+
+            try {
+                if (typeof window.sendEscPosThermalReceipt !== 'function') {
+                    throw new Error('Fungsi Bluetooth printer tidak tersedia. Muat ulang halaman.');
+                }
+
+                await window.sendEscPosThermalReceipt({
+                    brand: 'Ibis Makassar City Center',
+                    title: 'Daily Cashier Summary',
+                    lines,
+                }, columns);
+                status.textContent = 'Laporan dikirim ke printer.';
+            } catch (error) {
+                status.textContent = `Gagal mencetak: ${error.message || 'periksa browser dan printer.'}`;
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        root.querySelector('[data-daily-cashier-browser-print]')?.addEventListener('click', () => {
             window.print();
         });
 
