@@ -56,6 +56,10 @@
         backdrop-filter: blur(2px);
     }
 
+    @page {
+        margin: 0;
+    }
+
     @media print {
         body * {
             visibility: hidden;
@@ -67,13 +71,37 @@
         }
 
         #{{ $id }}Receipt {
-            position: fixed;
-            inset: 0;
+            position: absolute;
+            top: 0;
+            left: 0;
             width: 100%;
+            min-width: 0;
+            max-width: none;
+            min-height: 0;
             height: auto;
             overflow: visible;
             border: none;
+            box-sizing: border-box;
+            padding: 3mm;
             background: white;
+            box-shadow: none;
+            font-size: 9px;
+            line-height: 1.35;
+        }
+
+        #{{ $id }}Receipt .whitespace-pre {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        #{{ $id }}Items {
+            grid-template-columns: 22px minmax(0, 1fr) 64px;
+            gap: 0 1mm;
+        }
+
+        #{{ $id }}Items span {
+            min-width: 0;
+            overflow-wrap: anywhere;
         }
     }
 </style>
@@ -120,7 +148,7 @@
 
 Date      : <span id="{{ $id }}Date">{{ $date }}</span>
 
-========================================
+----------------------------
 
 Table No  : <span id="{{ $id }}TableNo">{{ $tableNo }}</span>
 Check #   : <span id="{{ $id }}CheckNo">{{ $checkNo }}</span>
@@ -128,7 +156,7 @@ Cashier   : <span id="{{ $id }}Cashier">{{ $cashier }}</span>
 Pmt.Type  : <span id="{{ $id }}PaymentType">{{ $paymentType }}</span>
 Pax       : <span id="{{ $id }}Pax">{{ $pax }}</span>
 
-========================================
+----------------------------
                     </div>
 
                     <div id="{{ $id }}Items" class="grid grid-cols-[35px_1fr_90px] gap-x-2">
@@ -142,7 +170,7 @@ Pax       : <span id="{{ $id }}Pax">{{ $pax }}</span>
                     </div>
 
                     <div class="mt-2 whitespace-pre">
-========================================
+----------------------------
 Sub Total : <span id="{{ $id }}SubTotal">{{ number_format($subTotal, 0, ',', '.') }}</span>
 Discount  : <span id="{{ $id }}Discount">{{ number_format($discount, 0, ',', '.') }}</span>
 Service   : <span id="{{ $id }}Service">{{ number_format($service, 0, ',', '.') }}</span>
@@ -165,12 +193,28 @@ Thank you for dining with us.
             </p>
 
             <div class="flex flex-wrap items-center gap-2">
+                <label class="flex h-8 items-center gap-1 text-[10px] text-[#5f747b]">
+                    Roll
+                    <select id="{{ $id }}ThermalWidth" class="h-8 rounded-[2px] border border-[#aabec4] bg-white px-2">
+                        <option value="32">58 mm</option>
+                        <option value="42" selected>80 mm</option>
+                    </select>
+                </label>
+
+                <button
+                    type="button"
+                    id="{{ $id }}ThermalPrint"
+                    class="inline-flex h-8 min-w-[100px] items-center justify-center rounded-[2px] border border-[#4f97ae] bg-[#d0eaf1] px-3 text-[10px] font-bold text-[#3d6e7e] transition hover:bg-[#c1e2eb]"
+                >
+                    Print Bluetooth
+                </button>
+
                 <button
                     type="button"
                     id="{{ $id }}Print"
                     class="inline-flex h-8 min-w-[70px] items-center justify-center rounded-[2px] border border-[#7caebb] bg-[#e2f3f7] px-4 text-[10px] font-bold text-[#3d6e7e] transition hover:border-[#4f97ae] hover:bg-[#d0eaf1]"
                 >
-                    Print
+                    Browser Print
                 </button>
 
                 <button
@@ -198,6 +242,9 @@ Thank you for dining with us.
                 </button>
             </div>
         </div>
+        <p id="{{ $id }}ThermalStatus" class="px-4 pb-2 text-[10px] text-[#6d838a]" aria-live="polite">
+            Pilih Bluetooth SPP / ESC-POS saat diminta browser.
+        </p>
     </div>
 </dialog>
 
@@ -227,6 +274,9 @@ Thank you for dining with us.
         const grandTotalField = document.getElementById(@js($id . 'GrandTotal'));
         const footerLineField = document.getElementById(@js($id . 'FooterLine'));
         const zoomInfo = document.getElementById(@js($id . 'ZoomInfo'));
+        const thermalWidth = document.getElementById(@js($id . 'ThermalWidth'));
+        const thermalPrintButton = document.getElementById(@js($id . 'ThermalPrint'));
+        const thermalStatus = document.getElementById(@js($id . 'ThermalStatus'));
 
         const printButton = document.getElementById(@js($id . 'Print'));
         const previewButton = document.getElementById(@js($id . 'Preview'));
@@ -235,6 +285,14 @@ Thank you for dining with us.
         const initialPayload = @json($initialPayload);
 
         let zoomLevel = 1;
+        let currentPayload = normalizePayload(initialPayload);
+        let permittedSerialPorts = [];
+
+        if (navigator.serial) {
+            navigator.serial.getPorts().then((ports) => {
+                permittedSerialPorts = ports;
+            }).catch(() => {});
+        }
 
         function formatAmount(value) {
             return new Intl.NumberFormat('id-ID', {
@@ -291,6 +349,7 @@ Thank you for dining with us.
 
         function populate(payload = {}) {
             const data = normalizePayload(payload);
+            currentPayload = data;
 
             outletField.textContent = data.outlet;
             dateField.textContent = data.date;
@@ -317,6 +376,121 @@ Thank you for dining with us.
                     <span class="text-slate-400">Tidak ada item.</span>
                     <span></span>
                 `;
+        }
+
+        function printerText(value) {
+            return String(value ?? '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^\x20-\x7E]/g, '?');
+        }
+
+        function wrapText(value, columns) {
+            const words = printerText(value).trim().split(/\s+/).filter(Boolean);
+            const lines = [];
+            let line = '';
+
+            for (const word of words) {
+                if (word.length > columns) {
+                    if (line) lines.push(line);
+                    line = '';
+
+                    for (let index = 0; index < word.length; index += columns) {
+                        lines.push(word.slice(index, index + columns));
+                    }
+
+                    continue;
+                }
+
+                if (line && line.length + word.length + 1 > columns) {
+                    lines.push(line);
+                    line = word;
+                } else {
+                    line = line ? `${line} ${word}` : word;
+                }
+            }
+
+            if (line) lines.push(line);
+            return lines;
+        }
+
+        function escPosReceipt(data, columns) {
+            const encoder = new TextEncoder();
+            const chunks = [Uint8Array.of(0x1b, 0x40)];
+            const addCommand = (...bytes) => chunks.push(Uint8Array.from(bytes));
+            const addLine = (value = '') => chunks.push(encoder.encode(`${value}\n`));
+            const addWrapped = (value) => wrapText(value, columns).forEach(addLine);
+            const addRow = (label, value) => {
+                const left = printerText(label);
+                const right = printerText(value);
+                const line = `${left}${' '.repeat(Math.max(1, columns - left.length - right.length))}${right}`;
+                addWrapped(line);
+            };
+            const line = '-'.repeat(columns);
+
+            addCommand(0x1b, 0x61, 1, 0x1b, 0x45, 1);
+            addWrapped(data.outlet);
+            addLine('BILL');
+            addCommand(0x1b, 0x45, 0, 0x1b, 0x61, 0);
+            addLine(line);
+            addRow('Date', data.date);
+            addRow('Table', data.tableNo);
+            addRow('Check #', data.checkNo);
+            addRow('Cashier', data.cashier);
+            addRow('Payment', data.paymentType);
+            addRow('Pax', data.pax);
+            addLine(line);
+
+            for (const item of data.items) {
+                addWrapped(`${item.qty} x ${item.name}`);
+                addRow('', formatAmount(item.qty * item.price));
+            }
+
+            addLine(line);
+            addRow('Sub Total', formatAmount(data.subTotal));
+            addRow('Discount', formatAmount(data.discount));
+            addRow('Service', formatAmount(data.service));
+            addRow('Tax', formatAmount(data.tax));
+            addCommand(0x1b, 0x45, 1);
+            addRow('TOTAL', `Rp ${formatAmount(data.grandTotal)}`);
+            addCommand(0x1b, 0x45, 0);
+            addLine(line);
+            addWrapped(`${data.date} ${data.cashier}`);
+            addLine('Thank you for dining with us.');
+            addLine();
+            addLine();
+            addLine();
+
+            const size = chunks.reduce((total, chunk) => total + chunk.length, 0);
+            const output = new Uint8Array(size);
+            let offset = 0;
+
+            for (const chunk of chunks) {
+                output.set(chunk, offset);
+                offset += chunk.length;
+            }
+
+            return output;
+        }
+
+        async function printToThermal(port) {
+            try {
+                if (!port.readable || !port.writable) {
+                    await port.open({ baudRate: 9600 });
+                }
+
+                const writer = port.writable.getWriter();
+
+                try {
+                    await writer.write(escPosReceipt(currentPayload, Number(thermalWidth.value)));
+                } finally {
+                    writer.releaseLock();
+                }
+            } finally {
+                if (port.readable && port.writable) {
+                    await port.close();
+                }
+            }
         }
 
         modal.querySelectorAll('[data-close-print-billing]').forEach((button) => {
@@ -352,6 +526,48 @@ Thank you for dining with us.
 
         printButton.addEventListener('click', () => {
             window.print();
+        });
+
+        thermalPrintButton.addEventListener('click', () => {
+            if (!navigator.serial || !window.isSecureContext) {
+                thermalStatus.textContent = 'Cetak Bluetooth langsung perlu browser Web Serial dan HTTPS. Gunakan Browser Print sebagai alternatif.';
+                return;
+            }
+
+            thermalPrintButton.disabled = true;
+            thermalStatus.textContent = 'Menghubungkan ke printer thermal…';
+
+            const connectAndPrint = async (port) => {
+                try {
+                    await printToThermal(port);
+                    permittedSerialPorts = [port];
+                    thermalStatus.textContent = 'Invoice sudah dikirim ke printer.';
+                } catch (error) {
+                    permittedSerialPorts = [];
+                    thermalStatus.textContent = `Gagal mencetak: ${error.message || 'printer tidak dapat diakses.'}`;
+                } finally {
+                    thermalPrintButton.disabled = false;
+                }
+            };
+
+            if (permittedSerialPorts.length === 1) {
+                void connectAndPrint(permittedSerialPorts[0]);
+                return;
+            }
+
+            // Call requestPort in the click handler so the browser's user-gesture permission check passes.
+            navigator.serial.requestPort({
+                filters: [{ bluetoothServiceClassId: '00001101-0000-1000-8000-00805f9b34fb' }],
+                allowedBluetoothServiceClassIds: ['00001101-0000-1000-8000-00805f9b34fb'],
+            }).then((port) => {
+                permittedSerialPorts = [port];
+                void connectAndPrint(port);
+            }).catch((error) => {
+                thermalPrintButton.disabled = false;
+                thermalStatus.textContent = error.name === 'NotFoundError'
+                    ? 'Pemilihan printer dibatalkan.'
+                    : `Printer tidak bisa dipilih: ${error.message || 'periksa koneksi Bluetooth.'}`;
+            });
         });
 
         modal.addEventListener('click', (event) => {
